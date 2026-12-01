@@ -53,6 +53,7 @@ case "${1:-}" in
     env -u LANG -u LC_ALL TZ=America/Chicago node -e 'const o=Intl.DateTimeFormat().resolvedOptions();console.log("locale",Intl.Collator().resolvedOptions().locale,o.locale,o.timeZone,["b","a","B","é","e"].sort((a,b)=>a.localeCompare(b)).join(""))'
     echo "chrome $(google-chrome --version 2>/dev/null || echo none)"
     echo "cpus $(nproc), memory $(free -g | awk '/Mem:/{print $2}') GB"
+    echo "system fonts: $(fc-list 2>/dev/null | wc -l) without the check's fontconfig; $( [ -f "$RUNNER_TEMP/fonts.conf" ] && FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" fc-list 2>/dev/null | wc -l || echo '?') with it"
     work=$(mktemp -d)
     printf '\\documentclass{article}\\begin{document}x\\end{document}\n' > "$work/p.tex"
     for engine in pdflatex xelatex lualatex; do

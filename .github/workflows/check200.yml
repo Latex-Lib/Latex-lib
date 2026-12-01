@@ -4,8 +4,11 @@
 # TinyTeX, the seeds, each sealed with FLOUEST_KEY_NEW) and check200/shards.json the classes of each shard, by index.
 # Each shard job opens them, runs `npm run check200 -- --only <its classes> --no-ask` (no API key: the AI step reads
 # its saved replies) and hands its records and work folders on sealed (artifact check200-shard-<k>), with the result
-# cache entries and package archives it added (check200-delta-<k>). The gather job folds those into the caches
-# (check200-results-*, sealed; check200-archives-*, TeX packages only) for the next run. With "fresh": true in run.json
+# cache entries it added (check200-delta-<k>). The gather job folds those into the result cache (check200-results-*,
+# sealed) for the next run. The package mirror refuses GitHub's runners (HTTP 403), so the store job first makes the
+# engine harness's package-archive store whole (check200/store.sh: the release miktex-<snapshot>, each archive checked
+# against the mirror's own headers in check200/archive-headers.jsonl) and keeps it in the cache check200-store-<hash>;
+# every shard starts from it, and the engine never meets the mirror. With "fresh": true in run.json
 # no result is reused and no cache is saved: every paper is typeset on this machine (how a run is compared with the
 # Mac's). Nothing private is printed: the classes are named by index, the logs go up sealed.
 #
@@ -49,8 +52,35 @@ jobs:
           jq -c . check200/run.json
           echo "classes: $(jq '[.[][]] | length' check200/shards.json) in $(jq length check200/shards.json) shards"
 
-  shard:
+  store:
     needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=check200-store-$(sha256sum check200/archive-headers.jsonl check200/store.sh | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: have
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/caches/package-archives
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.have.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash check200/store.sh build
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/caches/package-archives
+          key: ${{ steps.key.outputs.key }}
+
+  shard:
+    needs: [plan, store]
     if: needs.plan.outputs.shards != '[]'
     name: shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -91,11 +121,16 @@ jobs:
           key: check200-modules-${{ env.MODULES_KEY }}
       - name: Machine
         run: bash check200/setup.sh probe
-      - uses: actions/cache/restore@v4
+      - id: store
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/caches/package-archives
-          key: check200-archives-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: check200-archives-
+          key: ${{ needs.store.outputs.key }}
+      - name: The store, when the cache did not bring it
+        if: steps.store.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash check200/store.sh build
       - if: needs.plan.outputs.fresh != 'true'
         uses: actions/cache/restore@v4
         with:
@@ -112,6 +147,7 @@ jobs:
         if: always()
         env:
           FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
+          FRESH: ${{ needs.plan.outputs.fresh }}
         run: bash check200/shard.sh seal ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         if: always()
@@ -131,18 +167,12 @@ jobs:
           compression-level: 0
 
   gather:
-    needs: [plan, shard]
+    needs: [plan, store, shard]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.fresh != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - id: archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/caches/package-archives
-          key: check200-archives-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: check200-archives-
       - id: results
         uses: actions/cache/restore@v4
         with:
@@ -154,17 +184,12 @@ jobs:
           pattern: check200-delta-*
           merge-multiple: true
           path: ${{ runner.temp }}/deltas
-      - name: Fold the shards' additions into the caches
+      - name: Fold the shards' additions into the result cache
         id: fold
         env:
           FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
           GH_TOKEN: ${{ github.token }}
         run: bash check200/gather.sh
-      - if: steps.fold.outputs.archives == 'new'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/caches/package-archives
-          key: check200-archives-${{ github.run_id }}-${{ github.run_attempt }}
       - if: steps.fold.outputs.results == 'new'
         uses: actions/cache/save@v4
         with:

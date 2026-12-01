@@ -6,7 +6,7 @@
 #                       environment (HOME, TinyTeX's binaries, time zone, no locale), records and work folders into
 #                       $RUNNER_TEMP/out. Prints the verdict lines only (classes by index); the whole output goes up sealed.
 #   shard.sh seal <k>   $RUNNER_TEMP/sealed/shard-<k>.tar.zst.enc: records, work folders, the check's output and the
-#                       machine's probe; delta-<k>.tar.zst.enc: the result cache entries and package archives this
+#                       machine's probe; delta-<k>.tar.zst.enc: the result and supply cache entries this
 #                       shard added (not when FRESH=true)
 set -euo pipefail
 
@@ -24,9 +24,10 @@ case "${1:-}" in
     : "${USER_HOME:?}" "${FLOUEST_KEY:?}"
     mkdir -p "$OUT" "$TESTS/out/_shared"
     # The seed (the Mac's store, supply cache and result cache), for whatever no cache brought.
+    # A fresh run restores no result cache, so it always takes the supply cache (CTAN's index) from the seed.
     need_seed=0
     [ -d "$CACHES/package-archives" ] || need_seed=1
-    [ "${FRESH:-false}" = true ] || [ -f "$CACHES/results.tar.zst.enc" ] || need_seed=1
+    [ -f "$CACHES/results.tar.zst.enc" ] || need_seed=1
     if [ "$need_seed" = 1 ]; then
       seed="$RUNNER_TEMP/seed"; mkdir -p "$seed"
       gh release download "$(jq -r .seed check200/run.json)" --repo "$(jq -r --arg d "$GITHUB_REPOSITORY" '.releases // $d' check200/run.json)" --pattern 'seed.tar.zst.enc*' --dir "$seed" --clobber
@@ -46,11 +47,15 @@ case "${1:-}" in
     echo "shard: $(find "$TESTS/out/_shared/package-archives" -type f | wc -l) archives, $(find "$TESTS/out/zerotex-cache" -type f 2>/dev/null | wc -l) saved results"
     only=$(jq -r ".[$k] | map(tostring) | join(\",\")" check200/shards.json)
     classes=$(jq -r '.classes // 3' check200/run.json)
+    # The runner's own system fonts (DejaVu, Liberation...) hidden from TeX: on the Mac, XeTeX finds fonts by name through
+    # Core Text, which sees none of them, so a class asking for one by name must fail here as it does there. Apple's
+    # fonts cannot come along, so a class whose papers use one runs on the Mac (run.json "mac", plan.mjs --except).
+    printf '<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n<fontconfig><cachedir>%s</cachedir></fontconfig>\n' "$RUNNER_TEMP/fc-cache" > "$RUNNER_TEMP/fonts.conf"
     touch "$MARK"
     start=$(date +%s)
     status=0
     (cd "$TESTS/.." && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u LANG -u LC_ALL -u LANGUAGE \
-      HOME="$USER_HOME" TZ=America/Chicago CHECK200_OUT="$OUT" \
+      HOME="$USER_HOME" TZ=America/Chicago CHECK200_OUT="$OUT" FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" \
       CLASS_READER_TEX="$USER_HOME/Library/TinyTeX/bin/x86_64-linux" \
       npm run --silent check200 -- --only "$only" --no-ask --classes "$classes") > "$OUT/check.log" 2>&1 || status=$?
     echo "shard $k: $(( $(date +%s) - start )) s, exit $status"
@@ -64,7 +69,7 @@ case "${1:-}" in
     (cd "$OUT" && tar -cf - $(ls -d records work check.log machine.txt summary.json 2>/dev/null)) | seal > "$RUNNER_TEMP/sealed/shard-$k.tar.zst.enc"
     echo "seal: shard $k, $(du -h "$RUNNER_TEMP/sealed/shard-$k.tar.zst.enc" | cut -f1)"
     if [ "${FRESH:-false}" != true ] && [ -f "$MARK" ]; then
-      list=$(cd "$TESTS/out" && find zerotex-cache supply-cache _shared/package-archives -type f -newer "$MARK" ! -name '*.part' 2>/dev/null || true)
+      list=$(cd "$TESTS/out" && find zerotex-cache supply-cache -type f -newer "$MARK" 2>/dev/null || true)
       if [ -n "$list" ]; then
         (cd "$TESTS/out" && printf '%s\n' "$list" | tar -cf - -T -) | seal > "$RUNNER_TEMP/sealed/delta-$k.tar.zst.enc"
         echo "seal: delta $k, $(printf '%s\n' "$list" | wc -l) files"
