@@ -1,0 +1,172 @@
+# The 200-class check (Flouest's template automation) on GitHub's runners, in shards.
+#
+# A push to the branch check200 runs it: check200/run.json names the releases the run starts from (the Flouest tree,
+# TinyTeX, the seeds, each sealed with FLOUEST_KEY_NEW) and check200/shards.json the classes of each shard, by index.
+# Each shard job opens them, runs `npm run check200 -- --only <its classes> --no-ask` (no API key: the AI step reads
+# its saved replies) and hands its records and work folders on sealed (artifact check200-shard-<k>), with the result
+# cache entries and package archives it added (check200-delta-<k>). The gather job folds those into the caches
+# (check200-results-*, sealed; check200-archives-*, TeX packages only) for the next run. With "fresh": true in run.json
+# no result is reused and no cache is saved: every paper is typeset on this machine (how a run is compared with the
+# Mac's). Nothing private is printed: the classes are named by index, the logs go up sealed.
+#
+# The same branch runs in every repository run.json lists under "runners" (the organization's and the personal
+# account's, each on its own concurrent jobs): repository i of n runs the shards k with k % n == i, downloads the
+# releases from run.json's "releases" repository, and keeps caches of its own.
+name: check200
+
+on:
+  push:
+    branches: [check200]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check200
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      fresh: ${{ steps.plan.outputs.fresh }}
+    steps:
+      - name: The secret is set
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
+        run: |
+          [ -n "$FLOUEST_KEY" ] || { echo "::error::The repository secret FLOUEST_KEY_NEW is not set."; exit 1; }
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          mine=$(jq -r --arg r "$GITHUB_REPOSITORY" '(.runners // [$r]) | index($r) // -1' check200/run.json)
+          of=$(jq -r --arg r "$GITHUB_REPOSITORY" '(.runners // [$r]) | length' check200/run.json)
+          echo "shards=$(jq -c --argjson m "$mine" --argjson n "$of" '[range(length)] | map(select(. % $n == $m))' check200/shards.json)" >> "$GITHUB_OUTPUT"
+          echo "this repository: runner $mine of $of"
+          echo "fresh=$(jq -r '.fresh // false' check200/run.json)" >> "$GITHUB_OUTPUT"
+          jq -c . check200/run.json
+          echo "classes: $(jq '[.[][]] | length' check200/shards.json) in $(jq length check200/shards.json) shards"
+
+  shard:
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    name: shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.18.0"
+      - name: Open the tree and TinyTeX
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash check200/setup.sh open
+      - id: modules
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/flouest/app/node_modules
+            ${{ runner.temp }}/flouest/mvp-editor-version-3/node_modules
+            ${{ runner.temp }}/flouest/Ai/Gateway/node_modules
+          key: check200-modules-${{ env.MODULES_KEY }}
+      - name: Install
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: bash check200/setup.sh install
+      - if: steps.modules.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/flouest/app/node_modules
+            ${{ runner.temp }}/flouest/mvp-editor-version-3/node_modules
+            ${{ runner.temp }}/flouest/Ai/Gateway/node_modules
+          key: check200-modules-${{ env.MODULES_KEY }}
+      - name: Machine
+        run: bash check200/setup.sh probe
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/caches/package-archives
+          key: check200-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check200-archives-
+      - if: needs.plan.outputs.fresh != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/caches/results.tar.zst.enc
+          key: check200-results-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check200-results-
+      - name: Check
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
+          GH_TOKEN: ${{ github.token }}
+          FRESH: ${{ needs.plan.outputs.fresh }}
+        run: bash check200/shard.sh run ${{ matrix.shard }}
+      - name: Seal
+        if: always()
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
+        run: bash check200/shard.sh seal ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check200-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/sealed/shard-${{ matrix.shard }}.tar.zst.enc
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.plan.outputs.fresh != 'true'
+        with:
+          name: check200-delta-${{ matrix.shard }}
+          path: ${{ runner.temp }}/sealed/delta-${{ matrix.shard }}.tar.zst.enc
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+
+  gather:
+    needs: [plan, shard]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.fresh != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/caches/package-archives
+          key: check200-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check200-archives-
+      - id: results
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/caches/results.tar.zst.enc
+          key: check200-results-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check200-results-
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: check200-delta-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/deltas
+      - name: Fold the shards' additions into the caches
+        id: fold
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash check200/gather.sh
+      - if: steps.fold.outputs.archives == 'new'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/caches/package-archives
+          key: check200-archives-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: steps.fold.outputs.results == 'new'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/caches/results.tar.zst.enc
+          key: check200-results-${{ github.run_id }}-${{ github.run_attempt }}
