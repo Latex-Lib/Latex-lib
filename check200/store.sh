@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The engine harness's package-archive store (ADR-572), whole, for the check on GitHub's runners.
+# The engine harness's package-archive store (ADR-572), whole, for the check on GitHub's runners. One store for both
+# sets of the check (run.json "set", ADR-610): it holds the mirror's archives, no class's verdict.
 #
 #   store.sh build    into $RUNNER_TEMP/caches/package-archives/<mirror host>/<path>/: every archive of the release
 #                     miktex-<snapshot> (the library matrix's copy of the package mirror) that archive-headers.jsonl

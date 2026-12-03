@@ -5,9 +5,12 @@
 #                       result cache), then `npm run check200 -- --only <shard k's classes> --no-ask` with the Mac's
 #                       environment (HOME, TinyTeX's binaries, time zone, no locale), records and work folders into
 #                       $RUNNER_TEMP/out. Prints the verdict lines only (classes by index); the whole output goes up sealed.
+#                       run.json "set" (optional: "200", the default, or "heldout") is passed as CHECK200_SET, so a
+#                       held-out run reads tests/private/heldout (ADR-610). Its engine results stay in its own
+#                       tests/out-heldout/zerotex-cache, cold each run: the result cache restored here is the 200's.
 #   shard.sh seal <k>   $RUNNER_TEMP/sealed/shard-<k>.tar.zst.enc: records, work folders, the check's output and the
 #                       machine's probe; delta-<k>.tar.zst.enc: the result and supply cache entries this
-#                       shard added (not when FRESH=true)
+#                       shard added under tests/out (not when FRESH=true; a held-out run adds no engine result there)
 set -euo pipefail
 
 F=$RUNNER_TEMP/flouest
@@ -47,6 +50,8 @@ case "${1:-}" in
     echo "shard: $(find "$TESTS/out/_shared/package-archives" -type f | wc -l) archives, $(find "$TESTS/out/zerotex-cache" -type f 2>/dev/null | wc -l) saved results"
     only=$(jq -r ".[$k] | map(tostring) | join(\",\")" check200/shards.json)
     classes=$(jq -r '.classes // 3' check200/run.json)
+    checkset=$(jq -r '.set // "200"' check200/run.json)
+    echo "shard $k: set $checkset"
     # The runner's own system fonts (DejaVu, Liberation...) hidden from TeX: on the Mac, XeTeX finds fonts by name through
     # Core Text, which sees none of them, so a class asking for one by name must fail here as it does there. Apple's
     # fonts cannot come along, so a class whose papers use one runs on the Mac (run.json "mac", plan.mjs --except).
@@ -55,7 +60,7 @@ case "${1:-}" in
     start=$(date +%s)
     status=0
     (cd "$TESTS/.." && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY -u LANG -u LC_ALL -u LANGUAGE \
-      HOME="$USER_HOME" TZ=America/Chicago CHECK200_OUT="$OUT" FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" \
+      HOME="$USER_HOME" TZ=America/Chicago CHECK200_OUT="$OUT" CHECK200_SET="$checkset" FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" \
       CLASS_READER_TEX="$USER_HOME/Library/TinyTeX/bin/x86_64-linux" \
       npm run --silent check200 -- --only "$only" --no-ask --classes "$classes") > "$OUT/check.log" 2>&1 || status=$?
     echo "shard $k: $(( $(date +%s) - start )) s, exit $status"
@@ -76,5 +81,5 @@ case "${1:-}" in
       fi
     fi
     ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac

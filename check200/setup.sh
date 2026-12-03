@@ -3,7 +3,8 @@
 #
 #   setup.sh open      the Flouest tree into $RUNNER_TEMP/flouest and the Mac's TinyTeX (Linux binaries added) at the
 #                      absolute path it has on the Mac, from the releases run.json names; sets USER_HOME and
-#                      MODULES_KEY for the later steps. The home path is masked in the logs.
+#                      MODULES_KEY for the later steps. The home path is masked in the logs. Says which set run.json
+#                      names ("set", "200" by default; "heldout" needs the tree's tests/private/heldout, ADR-610).
 #   setup.sh install   npm ci in the three folders whose node_modules the check loads
 #   setup.sh probe     what the check sees of the machine (Node, ICU, locale, time zone, Chrome, TeX's banners and
 #                      formats), so a difference from the Mac can be traced to it
@@ -40,6 +41,11 @@ case "${1:-}" in
     # Chrome's sandbox under Ubuntu 24.04's AppArmor (unprivileged user namespaces).
     sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
     echo "setup: tree $(du -sh "$F" | cut -f1), TinyTeX $(du -sh "$tt" | cut -f1)"
+    checkset=$(jq -r '.set // "200"' "$RUN")
+    if [ "$checkset" = heldout ] && [ ! -f "$F/template-automation/Heuristic/Handler_Builder/Handlers/tests/private/heldout/classes.json" ]; then
+      echo "setup: run.json names the held-out set, and the tree has no tests/private/heldout/classes.json: pack the tree again after choosing it" >&2; exit 1
+    fi
+    echo "setup: set $checkset"
     ;;
   install)
     for d in app mvp-editor-version-3 Ai/Gateway; do

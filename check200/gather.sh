@@ -3,7 +3,9 @@
 # check200-delta-*) folded into the result cache restored at $RUNNER_TEMP/caches/results.tar.zst.enc (else the seed
 # release's), sealed again for the next run. Says results=new on $GITHUB_OUTPUT when it changed, so only then is it
 # saved. With no result cache yet, the seed goes into it even when no shard added anything: the next run starts warm.
-# (The package-archive store is the store job's, whole: check200/store.sh.)
+# (The package-archive store is the store job's, whole: check200/store.sh.) The result cache is the 200's alone: a
+# held-out run (run.json "set", ADR-610) keeps its engine results, each with its paper's log, in tests/out-heldout, which
+# shard.sh never seals, so no delta and no later run of the 200 carries a held-out paper.
 set -euo pipefail
 : "${FLOUEST_KEY:?}"
 CACHES=$RUNNER_TEMP/caches
