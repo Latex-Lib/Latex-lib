@@ -12,6 +12,9 @@
 # no result is reused and no cache is saved: every paper is typeset on this machine (how a run is compared with the
 # Mac's). Nothing private is printed: the classes are named by index, the logs go up sealed.
 #
+# check200/shard-meta.json, when present, gives shard k a set and a tree of its own ({"set", "tree", "arm"}, by the
+# shard's position), so one push measures several sets on two versions of the code; without it run.json's hold.
+#
 # The same branch runs in every repository run.json lists under "runners" (the organization's and the personal
 # account's, each on its own concurrent jobs): repository i of n runs the shards k with k % n == i, downloads the
 # releases from run.json's "releases" repository, and keeps caches of its own.
@@ -98,7 +101,7 @@ jobs:
         env:
           FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_NEW }}
           GH_TOKEN: ${{ github.token }}
-        run: bash check200/setup.sh open
+        run: bash check200/setup.sh open ${{ matrix.shard }}
       - id: modules
         uses: actions/cache/restore@v4
         with:

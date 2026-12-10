@@ -29,7 +29,17 @@ case "${1:-}" in
   open)
     : "${FLOUEST_KEY:?}" "${GH_TOKEN:?}"
     mkdir -p "$F"
-    opened "$(jq -r .tree "$RUN")" tree | tar -x -C "$F"
+    # The shard's own tree and set (check200/shard-meta.json, by the shard's position), else run.json's.
+    k=${2:-}
+    tree=""; checkset=""
+    if [ -n "$k" ] && [ -f check200/shard-meta.json ]; then
+      tree=$(jq -r --argjson k "$k" '.[$k].tree // empty' check200/shard-meta.json)
+      checkset=$(jq -r --argjson k "$k" '.[$k].set // empty' check200/shard-meta.json)
+    fi
+    [ -n "$tree" ] || tree=$(jq -r .tree "$RUN")
+    [ -n "$checkset" ] || checkset=$(jq -r '.set // "200"' "$RUN")
+    echo "setup: tree $tree"
+    opened "$tree" tree | tar -x -C "$F"
     opened "$(jq -r .tinytex "$RUN")" tinytex | sudo tar -x -C /
     tt=$(ls -d /Users/*/Library/TinyTeX | head -1)
     home=${tt%/Library/TinyTeX}
@@ -41,7 +51,6 @@ case "${1:-}" in
     # Chrome's sandbox under Ubuntu 24.04's AppArmor (unprivileged user namespaces).
     sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
     echo "setup: tree $(du -sh "$F" | cut -f1), TinyTeX $(du -sh "$tt" | cut -f1)"
-    checkset=$(jq -r '.set // "200"' "$RUN")
     if [ "$checkset" = heldout ] && [ ! -f "$F/template-automation/Heuristic/Handler_Builder/Handlers/tests/private/heldout/classes.json" ]; then
       echo "setup: run.json names the held-out set, and the tree has no tests/private/heldout/classes.json: pack the tree again after choosing it" >&2; exit 1
     fi

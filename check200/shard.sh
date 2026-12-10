@@ -50,7 +50,9 @@ case "${1:-}" in
     echo "shard: $(find "$TESTS/out/_shared/package-archives" -type f | wc -l) archives, $(find "$TESTS/out/zerotex-cache" -type f 2>/dev/null | wc -l) saved results"
     only=$(jq -r ".[$k] | map(tostring) | join(\",\")" check200/shards.json)
     classes=$(jq -r '.classes // 3' check200/run.json)
-    checkset=$(jq -r '.set // "200"' check200/run.json)
+    checkset=""
+    [ ! -f check200/shard-meta.json ] || checkset=$(jq -r --argjson k "$k" '.[$k].set // empty' check200/shard-meta.json)
+    [ -n "$checkset" ] || checkset=$(jq -r '.set // "200"' check200/run.json)
     echo "shard $k: set $checkset"
     # The runner's own system fonts (DejaVu, Liberation...) hidden from TeX: on the Mac, XeTeX finds fonts by name through
     # Core Text, which sees none of them, so a class asking for one by name must fail here as it does there. Apple's
