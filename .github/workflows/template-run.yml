@@ -1,0 +1,88 @@
+# The template pipeline's typesetting (Flouest, Template/test/actions/README.md) on GitHub's machines.
+#
+# remote.mjs pushes one commit to the branch template-run: these files, the tree sealed (template-run/tree.*) and
+# template-run/run.json, which names the run and its jobs. Each push is a run of its own, however many are under way.
+# What a job made goes back sealed, on a branch template-result/<run>/<job> that remote.mjs fetches and then deletes.
+# The repository is public and the tree is not: the log prints counts and times only.
+name: template-run
+
+on:
+  push:
+    branches: [template-run]
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: template-run/run.json, sparse-checkout-cone-mode: false }
+      - id: plan
+        run: |
+          echo "jobs=$(jq -c .jobs template-run/run.json)" >> "$GITHUB_OUTPUT"
+          echo "run=$(jq -r .run template-run/run.json)" >> "$GITHUB_OUTPUT"
+
+  job:
+    needs: plan
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - name: Open
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_TEMPLATES }}
+        run: |
+          [ -n "$FLOUEST_KEY" ] || { echo "::error::The repository secret FLOUEST_KEY_TEMPLATES is not set."; exit 1; }
+          node template-run/job.mjs open
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - id: modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/flouest/app/node_modules
+            ${{ runner.temp }}/flouest/mvp-editor-version-3/node_modules
+          key: template-run-modules-${{ env.MODULES_KEY }}
+      - name: Install
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: |
+          for d in app mvp-editor-version-3; do (cd "$RUNNER_TEMP/flouest/$d" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --no-audit --no-fund --loglevel=error); done
+      - id: store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/caches/package-archives
+          key: template-run-store-${{ hashFiles('template-run/packages.txt', 'template-run/store.sh', 'template-run/archive-headers.jsonl') }}
+      - name: Packages
+        if: steps.store.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash template-run/store.sh
+      - name: Run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node template-run/job.mjs run ${{ matrix.job }}
+      - name: Seal
+        if: always()
+        env:
+          FLOUEST_KEY: ${{ secrets.FLOUEST_KEY_TEMPLATES }}
+        run: node template-run/job.mjs seal ${{ matrix.job }}
+      - name: Send back
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/result" && git init -q -b result . && git add -A
+          git -c user.name=template-run -c user.email=template-run@users.noreply.github.com commit -q -m "Result"
+          git push -q "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "result:refs/heads/template-result/${{ needs.plan.outputs.run }}/${{ matrix.job }}"
